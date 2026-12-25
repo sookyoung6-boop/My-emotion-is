@@ -10,11 +10,11 @@ function run(db=seed()){
  const nodes={},events={},win={},warnings=[],fail=new Set(),timeouts=new Map();let id=0;
  function element(){
   const attrs={},classes=new Set();
-  return {textContent:'',innerHTML:'',hidden:false,style:{setProperty(){}},setAttribute(k,v){attrs[k]=String(v)},hasAttribute:k=>k in attrs,getAttribute:k=>attrs[k],removeAttribute(k){delete attrs[k]},
+  return {getBoundingClientRect(){return {top:10,bottom:400}},textContent:'',innerHTML:'',hidden:false,style:{setProperty(){}},setAttribute(k,v){attrs[k]=String(v)},hasAttribute:k=>k in attrs,getAttribute:k=>attrs[k],removeAttribute(k){delete attrs[k]},
    insertAdjacentHTML(_,s){this.innerHTML+=s},classList:{contains:k=>classes.has(k),add:k=>classes.add(k),remove:k=>classes.delete(k),toggle(k,v){if(v===undefined)v=!classes.has(k);v?classes.add(k):classes.delete(k)}}}
  }
  const get=s=>nodes[s]??=element();
- const ctx={document:{getElementById:k=>get('#'+k),querySelector:s=>s==='#home svg.hdr'?null:get(s),querySelectorAll:()=>[],documentElement:get('html'),body:get('body'),addEventListener(k,v){(events[k]??=[]).push(v)}},
+ const ctx={innerHeight:840,document:{getElementById:k=>get('#'+k),querySelector:s=>s==='#home svg.hdr'?null:get(s),querySelectorAll:()=>[],documentElement:get('html'),body:get('body'),addEventListener(k,v){(events[k]??=[]).push(v)}},
  window:{addEventListener(k,v){win[k]=v},scrollTo(){}},FileReader:class{readAsText(s){this.result=s;this.onload()}},location:{protocol:'https:',search:''},history:{pushState(){},replaceState(){}},navigator:{userAgent:'test'},Image:class{},setTimeout(fn){timeouts.set(++id,fn);return id},clearTimeout(i){timeouts.delete(i)},alert:m=>warnings.push(m),confirm:()=>true,localStorage:{setItem(k,v){if(fail.has(k))throw Error('Full');db.set(k,v)},getItem:k=>db.get(k)??null,removeItem(k){db.delete(k)}}};
  vm.runInNewContext(code,ctx);
  function event(type,t){for(const fn of events[type])fn({target:t,preventDefault(){}})}
@@ -33,7 +33,12 @@ function run(db=seed()){
  function choose(){
   ctx.window.__mei.go('fam','hurt');click('use','hurt|서운하다');ctx.window.__mei.go('understand')
  }
- return {...ctx.window.__mei,...ctx.window.testApi,db,fail,warnings,click,type,intensity,restore,choose,get,hide:win.pagehide,read:()=>JSON.parse(db.get('mei2'))}
+ function tapWord(w,gl='뜻'){
+  const b=element();b.setAttribute('data-w',w);b.setAttribute('data-g',gl);
+  b.closest=s=>s==='button'||s==='.wc'?b:null;event('click',b);
+  return get('#detail')
+ }
+ return {tapWord,...ctx.window.__mei,...ctx.window.testApi,db,fail,warnings,click,type,intensity,restore,choose,get,hide:win.pagehide,read:()=>JSON.parse(db.get('mei2'))}
 }
 test('opening an existing journal does not migrate it, including legacy fields',()=>{
  const legacy={ts:1660000000000,fams:[{k:'fear',words:['두렵다']}]}
@@ -85,8 +90,8 @@ test('failed individual and full delete retain old records and backup',()=>{
  let a=run();a.go('archive');a.fail.add('mei2');a.db.set('mei2.beforeImport','[]');a.removeRecord('old');a.wipeRecords({_original:a.db.get('mei2'),removeAttribute(){}});assert.equal(a.warnings.length,2);assert.deepEqual(a.read(),[original]);assert(a.db.has('mei2.beforeImport'))
 });
 test('service worker only cleans old app caches',async()=>{
- const hooks={},deleted=[];vm.runInNewContext(fs.readFileSync(path.join(__dirname,'sw.js'),'utf8'),{self:{addEventListener(k,v){hooks[k]=v},clients:{claim(){}}},caches:{async keys(){return ['mei-v15-launch-1','mei-v1.1-records-1','mei-v1.2-words-1','mei-v1.3-reflect-1','other-app']},delete(k){deleted.push(k)}}});
- await hooks.activate({waitUntil:p=>p});assert.deepEqual(deleted,['mei-v15-launch-1','mei-v1.1-records-1','mei-v1.2-words-1'])
+ const hooks={},deleted=[];vm.runInNewContext(fs.readFileSync(path.join(__dirname,'sw.js'),'utf8'),{self:{addEventListener(k,v){hooks[k]=v},clients:{claim(){}}},caches:{async keys(){return ['mei-v15-launch-1','mei-v1.1-records-1','mei-v1.2-words-1','mei-v1.3-reflect-1','mei-v1.3.1-inline-1','other-app']},delete(k){deleted.push(k)}}});
+ await hooks.activate({waitUntil:p=>p});assert.deepEqual(deleted,['mei-v15-launch-1','mei-v1.1-records-1','mei-v1.2-words-1','mei-v1.3-reflect-1'])
 });
 test('partially unknown records stay intact alongside a read-only list of known records',()=>{
  const db=seed([original,{...addition,fams:[{k:'future',words:['x']}]}]),raw=db.get('mei2'),a=run(db);
@@ -118,16 +123,30 @@ function review(a,i,kind='pair'){
  a.click(kind,String(i));assert.equal(box.open,true);
  return inputs
 }
-test('all 23 comparisons open from their word groups and can be dismissed without writing choices',()=>{
- const a=run();a.choose();const ids=new Set();
+test('23 pairs appear inline from both sides, with no comparison rows in the resting screen',()=>{
+ const a=run(),ids=new Map();let count=0;
  for(const k of 'joy excite calm sad hurt empty anx pressure irrit anger unfair stuck confused tired shame sorry'.split(' ')){
-  a.go('fam',k);const d=JSON.stringify(a.draft()),before=a.db.get('mei2draft');
-  for(const m of a.get('#fam').innerHTML.matchAll(/data-pair="(\d+)"/g)){
-   ids.add(m[1]);const inputs=review(a,m[1]);assert.equal(inputs.length,2);a.click('both');a.click('dismiss');
-   assert.equal(JSON.stringify(a.draft()),d);assert.equal(a.db.get('mei2draft'),before)
+  a.go('fam',k);const h=a.get('#fam').innerHTML;
+  assert(!/lookpair|data-pair=|비교/.test(h));assert(h.includes('뜻 보기'));
+  for(const m of h.matchAll(/class="wc( hp)?" data-w="([^"]+)" data-g="([^"]+)"/g)){
+   count++;const dt=a.tapWord(m[2],m[3]);
+   assert(!dt.hidden&&dt.innerHTML.includes(m[3]));assert.equal(!!m[1],dt.innerHTML.includes('pairbox'));
+   assert.equal(a.draft().fams.flatMap(f=>f.words).join(),m[2]);
+   for(const pair of dt.innerHTML.matchAll(/data-pair="(\d+)"/g)){
+    const id=pair[1];ids.set(id,(ids.get(id)||0)+1);
+    const before=a.db.get('mei2draft');const inputs=review(a,id);
+    assert.equal(inputs.length,2);a.click('both');a.click('dismiss');assert.equal(a.db.get('mei2draft'),before)
+   }
+   a.tapWord(m[2]);assert(dt.hidden);assert.equal(dt.innerHTML,'')
   }
  }
- assert.equal(ids.size,23);assert.deepEqual(a.read(),[original])
+ assert.equal(count,238);assert.equal(ids.size,23);assert([...ids.values()].every(n=>n===2));assert.deepEqual(a.read(),[original])
+});
+test('the explanation opens without a popup and does not add the other word',()=>{
+ const a=run();a.go('fam','hurt');const dt=a.tapWord('서운하다');
+ assert(!a.get('#word-review').open);assert(dt.innerHTML.includes('섭섭하다'));assert(dt.innerHTML.includes('인사 한마디'));
+ assert(dt.innerHTML.includes('실망스럽다'));assert(!dt.innerHTML.includes('비교'));
+ a.go('result');a.click('save');assert.deepEqual(a.read()[1].fams[0].words,['서운하다']);assert.deepEqual(a.read()[0],original)
 });
 test('replace only one word, keep intensity and unrelated choices, pick both or neither explicitly',()=>{
  const a=run();a.choose();a.click('use','hurt|야속하다');a.intensity(8);
@@ -194,7 +213,7 @@ test('preserves five and eight entry gates and always keeps app information',()=
  for(const n of [0,1,4,5,7,8]){
   const r=journal13(n),p=view13(r,'patterns'),m=view13(r);
   assert.equal(p.html().includes('<h3>감정과 상황</h3>'),n>=5);assert.equal(m.html().includes('내 기록 '),n>=8);
-  assert(m.html().includes('이 앱에 대해'));assert(m.html().includes('v1.3'));
+  assert(m.html().includes('이 앱에 대해'));assert(m.html().includes('v1.3.1'));
   assert.equal(m.html().includes('힘들었던'),false)
  }
 });

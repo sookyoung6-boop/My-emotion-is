@@ -1,5 +1,5 @@
 // Cache only this app's resources. Journal data stays in localStorage.
-const PREFIX='mei-v', VERSION=PREFIX+'1.3-reflect-1';
+const PREFIX='mei-v', VERSION=PREFIX+'1.3.1-inline-1';
 const CORE=['./','index.html','manifest.webmanifest','icons/icon-192.png','icons/icon-512.png','icons/apple-touch-icon.png','fonts/jua.css','fonts/gaegu.css'];
 self.addEventListener('install',event=>{
  event.waitUntil(caches.open(VERSION).then(cache=>cache.addAll(CORE)).then(()=>self.skipWaiting()));
