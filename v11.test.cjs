@@ -85,8 +85,8 @@ test('failed individual and full delete retain old records and backup',()=>{
  let a=run();a.go('archive');a.fail.add('mei2');a.db.set('mei2.beforeImport','[]');a.removeRecord('old');a.wipeRecords({_original:a.db.get('mei2'),removeAttribute(){}});assert.equal(a.warnings.length,2);assert.deepEqual(a.read(),[original]);assert(a.db.has('mei2.beforeImport'))
 });
 test('service worker only cleans old app caches',async()=>{
- const hooks={},deleted=[];vm.runInNewContext(fs.readFileSync(path.join(__dirname,'sw.js'),'utf8'),{self:{addEventListener(k,v){hooks[k]=v},clients:{claim(){}}},caches:{async keys(){return ['mei-v15-launch-1','mei-v1.1-records-1','mei-v1.2-words-1','other-app']},delete(k){deleted.push(k)}}});
- await hooks.activate({waitUntil:p=>p});assert.deepEqual(deleted,['mei-v15-launch-1','mei-v1.1-records-1'])
+ const hooks={},deleted=[];vm.runInNewContext(fs.readFileSync(path.join(__dirname,'sw.js'),'utf8'),{self:{addEventListener(k,v){hooks[k]=v},clients:{claim(){}}},caches:{async keys(){return ['mei-v15-launch-1','mei-v1.1-records-1','mei-v1.2-words-1','mei-v1.3-reflect-1','other-app']},delete(k){deleted.push(k)}}});
+ await hooks.activate({waitUntil:p=>p});assert.deepEqual(deleted,['mei-v15-launch-1','mei-v1.1-records-1','mei-v1.2-words-1'])
 });
 test('partially unknown records stay intact alongside a read-only list of known records',()=>{
  const db=seed([original,{...addition,fams:[{k:'future',words:['x']}]}]),raw=db.get('mei2'),a=run(db);
@@ -170,6 +170,97 @@ test('legacy homographs remain distinct in the poster, tray, history, vocabulary
 test('vocabulary uses first use across unsorted records and distinguishes multiple words from families',()=>{
  const rows=[{...original,ts:Date.now(),id:'recent'},{...original,ts:Date.now()-18*864e5},...Array.from({length:3},(_,i)=>({...original,id:'two'+i,fams:[{k:'sad',words:['허탈하다']},{k:'empty',words:['허무하다']}]}))];
  for(const order of [rows,rows.slice().reverse()]){
-  const a=run(seed(order));a.go('patterns');const html=a.get('#patlist').innerHTML;assert(!html.includes('최근 7일간 처음 쓴 말'));assert.match(html,/여러 감정 묶음을 함께 적은 기록 3건/);assert.match(html,/한 묶음에서 여러 말을 고른 기록 2건/)
+  const a=run(seed(order));a.go('patterns');const html=a.get('#patlist').innerHTML;assert(!html.includes('최근 7일간 처음 쓴 말'));const plain=html.replace(/<[^>]*>/g,'');assert.match(plain,/여러 감정 묶음을 함께 적은 기록 3건/);assert.match(plain,/한 묶음에서 여러 말을 고른 기록 2건/)
  }
+});
+
+// v1.3: neutral summaries, record-level counts, read-only supporting entries
+function journal13(n,fn=()=>({})){
+ return Array.from({length:n},(_,i)=>Object.assign({id:'t'+i,ts:1735000000000+i*1000,
+   fams:[{k:'confused',int:5,words:['시원섭섭하다']}],where:['집'],note:'기억'+i},fn(i)))
+}
+function view13(rows,screen='me'){
+ const db=seed(rows),a=run(db),box=a.get('#evidence');
+ box.showModal=function(){this.open=true};box.close=function(){this.open=false};
+ const html=()=>a.get(screen==='me'?'#melist':'#patlist').innerHTML;
+ function facts(){return [...html().matchAll(/data-evidence="(\d+)"><span>([^<]+)<\/span> <b>([^<]+)<\/b>/g)].map(m=>({id:m[1],label:m[2],count:m[3]}))}
+ function open(label){
+  const fact=facts().find(f=>f.label===label);assert(fact,label);a.click('evidence',fact.id);
+  return box.innerHTML
+ }
+ a.go(screen);return {...a,html,facts,open,box}
+}
+test('preserves five and eight entry gates and always keeps app information',()=>{
+ for(const n of [0,1,4,5,7,8]){
+  const r=journal13(n),p=view13(r,'patterns'),m=view13(r);
+  assert.equal(p.html().includes('<h3>감정과 상황</h3>'),n>=5);assert.equal(m.html().includes('내 기록 '),n>=8);
+  assert(m.html().includes('이 앱에 대해'));assert(m.html().includes('v1.3'));
+  assert.equal(m.html().includes('힘들었던'),false)
+ }
+});
+test('eight mixed-feeling entries show exact words in context, with notes only in closed details',()=>{
+ const rows=journal13(8),a=view13(rows);
+ assert(!/힘들었던 때|편안하거나 기뻤던|기억0/.test(a.html()));
+ assert(a.facts().some(f=>f.label==='집 · ‘시원섭섭하다’'&&f.count==='8건'));
+ const detail=a.open('집 · ‘시원섭섭하다’');
+ assert.equal(detail.match(/<details class="moment">/g).length,8);
+ assert(detail.indexOf('기억7')<detail.indexOf('기억0'));assert(!detail.includes('data-edit'));
+ a.click('ev-close');assert(!a.box.open);assert.equal(a.box.innerHTML,'');
+ assert.equal(a.db.get('mei2'),JSON.stringify(rows))
+});
+test('family links use unique records, include exactly half and skip rare coincidences',()=>{
+ const a=view13(journal13(8,i=>({where:i<4?['집','집']:['공원'],what:i<3?['드문 상황']:[],
+  needs:i<4?['휴식','휴식']:[],fams:[{k:'joy',words:['신나다','즐겁다']},{k:'hurt',words:['야속하다']}]})),'patterns');
+ for(const k of ['기쁨','서운함']){
+  for(const tag of ['집','휴식']){
+   const label=k+' · '+tag;
+   assert(a.facts().some(f=>f.label===label&&f.count==='8건 중 4건'));
+   const detail=a.open(label);assert.equal(detail.match(/<details /g).length,4);assert(!detail.includes('기억4'));a.click('ev-close')
+  }
+ }
+ assert(!a.html().includes('드문 상황'));assert(!a.html().includes('그 밖의 감정'));
+ assert(a.facts().some(f=>f.label==='기쁨 + 서운함'&&f.count==='8건'))
+});
+test('word evidence distinguishes meanings even when entries share a date',()=>{
+ const a=view13(journal13(8,i=>({fams:[{k:i%2?'pressure':'joy',words:['벅차다']}]})));
+ let s=a.open('벅차다(부담)');assert(s.includes('기억7'));assert(!s.includes('기억6'));assert.equal(s.match(/<details /g).length,4);
+ a.click('ev-close');s=a.open('집 · ‘벅차다(감동)’');assert(s.includes('기억6'));assert(!s.includes('기억7'))
+});
+test('reading evidence does not replace or save the draft and navigation closes the dialog',()=>{
+ const a=view13(journal13(8));a.choose();a.type('note','미완성');a.hide();a.go('me');
+ const before=[...a.db];a.open('시원섭섭하다');a.go('patterns');assert(!a.box.open);assert.deepEqual([...a.db],before);assert.equal(a.draft().note,'미완성')
+});
+test('a stale summary refreshes before showing evidence and excludes removed records',()=>{
+ const rows=journal13(9),a=view13(rows);
+ a.db.set('mei2',JSON.stringify(rows.slice(1)));a.open('시원섭섭하다');assert(!a.box.open);assert.equal(a.warnings.length,1);
+ const s=a.open('시원섭섭하다');assert(!s.includes('기억0'));assert.equal(s.match(/<details /g).length,8)
+});
+test('incomplete or conflicting data is never counted as a full journal',()=>{
+ for(const bad of [{id:'x',ts:100,fams:[{k:'unknown'}]},original]){
+  const rows=journal13(9).concat([original,bad]);
+  for(const screen of ['patterns','me']){
+   const a=view13(rows,screen);assert(a.html().includes('집계를 멈췄어요'));assert.equal(a.facts().length,0);
+   assert.equal(a.db.get('mei2'),JSON.stringify(rows))
+  }
+ }
+});
+test('labels, tags, notes and thoughts are escaped; situations do not turn into inferred labels',()=>{
+ const a=view13(journal13(8,()=>({fams:[{k:'joy',free:'<내 말>'}],what:['칭찬이나 인정을 받았다'],needs:['<필요>'],note:'<메모>',thought:'<생각>'})));
+ const s=a.open('&lt;내 말&gt;');assert(!/<내 말>|<필요>|<메모>|<생각>/.test(a.html()+s));
+ assert(s.includes('&lt;메모&gt;'));assert(s.includes('&lt;생각&gt;'));assert(!a.html().includes('성과·인정 관련'))
+});
+test('recent vocabulary uses earliest timestamp, excludes future dates, and is stable across imports',()=>{
+ const d=Date.now();
+ const rows=journal13(8,i=>({ts:i===0?d+864e5:i===1?d-20000:i===2?d-5000:d-20*864e5,
+  fams:[{k:'joy',free:i===0?'미래':i===2?'새로운 표현':'기존 표현'}]}));
+ const p=view13(rows,'patterns'),q=view13(rows.slice().reverse(),'patterns');
+ assert.deepEqual(p.facts(),q.facts());assert(p.html().includes('새로운 표현'));assert(!p.html().includes('기존 표현'));assert(!p.html().includes('미래'))
+});
+test('different words prompt requires two records with different sets, not a reordered mixed feeling',()=>{
+ const make=i=>({fams:[{k:'joy',words:i%2?['즐겁다','신나다']:['신나다','즐겁다']}]});
+ const rows=journal13(8,make),a=view13(rows);
+ assert(!a.html().includes('같은 상황에 고른 여러 말'));
+ rows[2].fams=[{k:'hurt',words:['서운하다']}];const b=view13(rows);
+ assert(b.html().includes('같은 상황에 고른 여러 말'));const detail=b.open('집');
+ assert(detail.includes('서운하다'));assert(detail.includes('즐겁다'));assert.equal(detail.match(/<details /g).length,8)
 });
