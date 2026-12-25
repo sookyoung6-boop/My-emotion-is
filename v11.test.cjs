@@ -85,8 +85,8 @@ test('failed individual and full delete retain old records and backup',()=>{
  let a=run();a.go('archive');a.fail.add('mei2');a.db.set('mei2.beforeImport','[]');a.removeRecord('old');a.wipeRecords({_original:a.db.get('mei2'),removeAttribute(){}});assert.equal(a.warnings.length,2);assert.deepEqual(a.read(),[original]);assert(a.db.has('mei2.beforeImport'))
 });
 test('service worker only cleans old app caches',async()=>{
- const hooks={},deleted=[];vm.runInNewContext(fs.readFileSync(path.join(__dirname,'sw.js'),'utf8'),{self:{addEventListener(k,v){hooks[k]=v},clients:{claim(){}}},caches:{async keys(){return ['mei-v15-launch-1','mei-v1.1-records-1','other-app']},delete(k){deleted.push(k)}}});
- await hooks.activate({waitUntil:p=>p});assert.deepEqual(deleted,['mei-v15-launch-1'])
+ const hooks={},deleted=[];vm.runInNewContext(fs.readFileSync(path.join(__dirname,'sw.js'),'utf8'),{self:{addEventListener(k,v){hooks[k]=v},clients:{claim(){}}},caches:{async keys(){return ['mei-v15-launch-1','mei-v1.1-records-1','mei-v1.2-words-1','other-app']},delete(k){deleted.push(k)}}});
+ await hooks.activate({waitUntil:p=>p});assert.deepEqual(deleted,['mei-v15-launch-1','mei-v1.1-records-1'])
 });
 test('partially unknown records stay intact alongside a read-only list of known records',()=>{
  const db=seed([original,{...addition,fams:[{k:'future',words:['x']}]}]),raw=db.get('mei2'),a=run(db);
@@ -104,3 +104,72 @@ test('loading and saving after 300 existing entries keeps all earlier data',()=>
  const rows=Array.from({length:300},(_,i)=>({...original,id:'r'+i,ts:original.ts+i})),a=run(seed(rows));
  a.go('patterns');a.go('me');a.choose();a.go('result');a.click('save');assert.deepEqual(a.read().slice(0,300),rows);assert.equal(a.read().length,301)
 })
+
+// v1.2 naming, representative words and backwards compatibility
+function review(a,i,kind='pair'){
+ const box=a.get('#word-review');
+ let inputs;
+ box.showModal=function(){
+  this.open=true;
+  inputs=Array.from(this.innerHTML.matchAll(/<input type="checkbox" [^>]+>/g),m=>({checked:m[0].includes('checked')}));
+ };
+ box.close=function(){this.open=false};
+ box.querySelectorAll=()=>inputs;
+ a.click(kind,String(i));assert.equal(box.open,true);
+ return inputs
+}
+test('all 23 comparisons open from their word groups and can be dismissed without writing choices',()=>{
+ const a=run();a.choose();const ids=new Set();
+ for(const k of 'joy excite calm sad hurt empty anx pressure irrit anger unfair stuck confused tired shame sorry'.split(' ')){
+  a.go('fam',k);const d=JSON.stringify(a.draft()),before=a.db.get('mei2draft');
+  for(const m of a.get('#fam').innerHTML.matchAll(/data-pair="(\d+)"/g)){
+   ids.add(m[1]);const inputs=review(a,m[1]);assert.equal(inputs.length,2);a.click('both');a.click('dismiss');
+   assert.equal(JSON.stringify(a.draft()),d);assert.equal(a.db.get('mei2draft'),before)
+  }
+ }
+ assert.equal(ids.size,23);assert.deepEqual(a.read(),[original])
+});
+test('replace only one word, keep intensity and unrelated choices, pick both or neither explicitly',()=>{
+ const a=run();a.choose();a.click('use','hurt|야속하다');a.intensity(8);
+ let c=review(a,0);assert.deepEqual(c.map(x=>x.checked),[true,false]);c[0].checked=false;c[1].checked=true;a.click('accept');
+ assert.deepEqual(JSON.parse(a.db.get('mei2draft')).fams[0],{k:'hurt',free:'',words:['야속하다','섭섭하다'],int:8});
+ c=review(a,0);a.click('both');a.click('accept');assert.equal(a.draft().fams[0].words.length,3);
+ c=review(a,0);c.forEach(x=>x.checked=false);a.click('accept');assert.equal(a.draft().fams[0].words.join(),'야속하다')
+});
+test('reading a group is optional, changing a staged choice does not alter the draft on cancel',()=>{
+ const a=run();a.go('fam','hurt');const c=review(a,0,'look');assert.equal(c.length,4);
+ c[1].checked=true;a.click('dismiss');assert.equal(a.draft().fams[0].words.length,0);
+ review(a,0,'look')[1].checked=true;a.click('accept');assert.equal(a.draft().fams[0].words.join(),'섭섭하다')
+});
+test('a comparison across two families picks correct keys and both retain their own intensities',()=>{
+ const a=run();a.go('fam','sad');a.intensity(3);review(a,1);a.click('both');a.click('accept');
+ a.go('result');a.click('head','1');a.click('save');
+ let x=a.read()[1];assert.deepEqual(x.fams.map(f=>[f.k,f.words[0],f.int]),[['sad','허탈하다',3],['empty','허무하다',6]]);assert.equal(x.primary,'empty');assert.equal(x.primaryWord,'허무하다')
+});
+test('headline survives reload, save, editing and import; a headline-only change counts as a conflict',()=>{
+ let a=run();a.choose();a.click('use','hurt|섭섭하다');a.go('result');a.click('head','1');
+ let b=run(a.db);b.go('result');assert.match(b.get('#result').innerHTML,/서운함 감정 카드: 섭섭하다, 서운하다/);b.click('save');
+ const rec=b.read()[1];assert.equal(rec.primaryWord,'섭섭하다');assert.deepEqual(rec.fams[0].words,['서운하다','섭섭하다']);
+ let z=run();z.go('archive');z.restore([rec]);z.applyBackup();z.go('archive');assert.match(z.get('#reclist').innerHTML,/섭섭하다 · 서운하다/);
+ z.click('edit',rec.id);z.go('result');assert.match(z.get('#result').innerHTML,/서운함 감정 카드: 섭섭하다, 서운하다/);
+ z.click('head','0');z.click('save');z.go('archive');z.restore([rec]);assert.match(z.get('#restore-preview').innerHTML,/restore-0/);
+ assert.deepEqual(z.read()[0],original)
+});
+test('free text and duplicate spellings are counted once in a family and removed intentionally',()=>{
+ const a=run();a.choose();a.draft().fams[0].free='서운하다';a.go('result');assert.match(a.get('#result').innerHTML,/고른 말 1개/);
+ a.go('cards');a.click('rm','hurt|서운하다');assert.equal(a.draft().fams[0].free,'');assert.equal(a.draft().fams[0].words.length,0)
+});
+test('legacy homographs remain distinct in the poster, tray, history, vocabulary and Me, raw data unchanged',()=>{
+ const rows=Array.from({length:8},(_,i)=>({id:'s'+i,ts:Date.now()-i*1000,fams:[{k:i%2?'joy':'pressure',words:['벅차다']}]}));
+ const db=seed(rows),a=run(db);a.click('use','joy|벅차다');a.click('use','pressure|벅차다');
+ for(const [screen,el] of [['cards','#tray'],['result','#result'],['archive','#reclist'],['patterns','#patlist'],['me','#melist']]){
+  a.go(screen);const s=a.get(el).innerHTML;assert(s.includes('벅차다(감동)')&&s.includes('벅차다(부담)'),screen)
+ }
+ a.click('save');assert.deepEqual(a.read().slice(0,8),rows);assert.deepEqual(a.read()[8].fams.map(f=>f.words[0]),['벅차다','벅차다'])
+});
+test('vocabulary uses first use across unsorted records and distinguishes multiple words from families',()=>{
+ const rows=[{...original,ts:Date.now(),id:'recent'},{...original,ts:Date.now()-18*864e5},...Array.from({length:3},(_,i)=>({...original,id:'two'+i,fams:[{k:'sad',words:['허탈하다']},{k:'empty',words:['허무하다']}]}))];
+ for(const order of [rows,rows.slice().reverse()]){
+  const a=run(seed(order));a.go('patterns');const html=a.get('#patlist').innerHTML;assert(!html.includes('최근 7일간 처음 쓴 말'));assert.match(html,/여러 감정 묶음을 함께 적은 기록 3건/);assert.match(html,/한 묶음에서 여러 말을 고른 기록 2건/)
+ }
+});
